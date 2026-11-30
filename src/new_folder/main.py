@@ -1,62 +1,132 @@
-import sqlite3
 from fastmcp import FastMCP
 import os
-import json 
-# Get path of the directory and file
-DB_PATH = os.path.join(os.path.dirname(__file__), "expense.db")
-CATEGORIES_PATH = os.path.join(os.path.dirname(__file__),"categories.json")
-mcp = FastMCP(name = "Expense_Tracker")
+import aiosqlite  # Changed: sqlite3 → aiosqlite
+import tempfile
+# Use temporary directory which should be writable
+TEMP_DIR = tempfile.gettempdir()
+DB_PATH = os.path.join(TEMP_DIR, "expenses.db")
+CATEGORIES_PATH = os.path.join(os.path.dirname(__file__), "categories.json")
 
-# create table first 
-def init():
-    with sqlite3.connect(DB_PATH) as c:
-        c.execute("""
-        CREATE TABLE IF NOT EXISTS expenses (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        date TEXT NOT NULL,
-        category TEXT NOT NULL DEFAULT " ",  
-        subcategory TEXT NOT NULL DEFAULT " ", 
-        amount REAL NOT NULL,
-        note TEXT NOT NULL
-        )
-  """)
-        
-init()
+print(f"Database path: {DB_PATH}")
 
-# add function for adding expense
+mcp = FastMCP("ExpenseTracker")
+
+def init_db():  # Keep as sync for initialization
+    try:
+        # Use synchronous sqlite3 just for initialization
+        import sqlite3
+        with sqlite3.connect(DB_PATH) as c:
+            c.execute("PRAGMA journal_mode=WAL")
+            c.execute("""
+                CREATE TABLE IF NOT EXISTS expenses(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    date TEXT NOT NULL,
+                    amount REAL NOT NULL,
+                    category TEXT NOT NULL,
+                    subcategory TEXT DEFAULT '',
+                    note TEXT DEFAULT ''
+                )
+            """)
+            # Test write access
+            c.execute("INSERT OR IGNORE INTO expenses(date, amount, category) VALUES ('2000-01-01', 0, 'test')")
+            c.execute("DELETE FROM expenses WHERE category = 'test'")
+            print("Database initialized successfully with write access")
+    except Exception as e:
+        print(f"Database initialization error: {e}")
+        raise
+
+# Initialize database synchronously at module load
+init_db()
+
 @mcp.tool()
-def add_expense(date, category, subcategory= "", amount = 0,note = ""):
-    with sqlite3.connect(DB_PATH) as c :
-        curr = c.execute("""
-        INSERT INTO expenses (date , category, subcategory, amount, note) VALUES (?, ?, ?, ?, ?)""", 
-        (date, category, subcategory, amount, note))
-        return {'status': "ok", "id": curr.lastrowid}
- 
-# add function for listing expenses 
-@mcp.tool()
-def list_expense(start_date , end_date):
-    with sqlite3.connect(DB_PATH) as c:
-        curr = c.execute("SELECT * FROM expenses WHERE DATE BETWEEN ? AND ? ORDER BY id ASC", (start_date, end_date))
-        cols  = [d[0] for d in curr.description]
-        return [dict(zip(cols,r)) for r in curr.fetchall()]
-
-@mcp.resource("exp://categories", mime_type = "application/json")
-def categories():
-    with open(CATEGORIES_PATH , 'r', encoding= "utf-8") as c:
-        return c.read()
+async def add_expense(date, amount, category, subcategory="", note=""):  # Changed: added async
+    '''Add a new expense entry to the database.'''
+    try:
+        async with aiosqlite.connect(DB_PATH) as c:  # Changed: added async
+            cur = await c.execute(  # Changed: added await
+                "INSERT INTO expenses(date, amount, category, subcategory, note) VALUES (?,?,?,?,?)",
+                (date, amount, category, subcategory, note)
+            )
+            expense_id = cur.lastrowid
+            await c.commit()  # Changed: added await
+            return {"status": "success", "id": expense_id, "message": "Expense added successfully"}
+    except Exception as e:  # Changed: simplified exception handling
+        if "readonly" in str(e).lower():
+            return {"status": "error", "message": "Database is in read-only mode. Check file permissions."}
+        return {"status": "error", "message": f"Database error: {str(e)}"}
     
-@mcp.resource("server:info")
-def server_info()-> str:
-    """ Get the server info"""
-    info = {
-        "version": "1.0.0",
-        "description" : "A Simple expense tracker",
-        "tools" : ["Add_expenses","List_expenses"],
-        "author": "Ashok Choudhary"
-    } 
-    return json.dumps(info, indent = 2)
+@mcp.tool()
+async def list_expenses(start_date, end_date):  # Changed: added async
+    '''List expense entries within an inclusive date range.'''
+    try:
+        async with aiosqlite.connect(DB_PATH) as c:  # Changed: added async
+            cur = await c.execute(  # Changed: added await
+                """
+                SELECT id, date, amount, category, subcategory, note
+                FROM expenses
+                WHERE date BETWEEN ? AND ?
+                ORDER BY date DESC, id DESC
+                """,
+                (start_date, end_date)
+            )
+            cols = [d[0] for d in cur.description]
+            return [dict(zip(cols, r)) for r in await cur.fetchall()]  # Changed: added await
+    except Exception as e:
+        return {"status": "error", "message": f"Error listing expenses: {str(e)}"}
 
+@mcp.tool()
+async def summarize(start_date, end_date, category=None):  # Changed: added async
+    '''Summarize expenses by category within an inclusive date range.'''
+    try:
+        async with aiosqlite.connect(DB_PATH) as c:  # Changed: added async
+            query = """
+                SELECT category, SUM(amount) AS total_amount, COUNT(*) as count
+                FROM expenses
+                WHERE date BETWEEN ? AND ?
+            """
+            params = [start_date, end_date]
 
+            if category:
+                query += " AND category = ?"
+                params.append(category)
+
+            query += " GROUP BY category ORDER BY total_amount DESC"
+
+            cur = await c.execute(query, params)  # Changed: added await
+            cols = [d[0] for d in cur.description]
+            return [dict(zip(cols, r)) for r in await cur.fetchall()]  # Changed: added await
+    except Exception as e:
+        return {"status": "error", "message": f"Error summarizing expenses: {str(e)}"}
+
+@mcp.resource("expense:///categories", mime_type="application/json")  # Changed: expense:// → expense:///
+def categories():
+    try:
+        # Provide default categories if file doesn't exist
+        default_categories = {
+            "categories": [
+                "Food & Dining",
+                "Transportation",
+                "Shopping",
+                "Entertainment",
+                "Bills & Utilities",
+                "Healthcare",
+                "Travel",
+                "Education",
+                "Business",
+                "Other"
+            ]
+        }
+        
+        try:
+            with open(CATEGORIES_PATH, "r", encoding="utf-8") as f:
+                return f.read()
+        except FileNotFoundError:
+            import json
+            return json.dumps(default_categories, indent=2)
+    except Exception as e:
+        return f'{{"error": "Could not load categories: {str(e)}"}}'
+
+# Start the server
 if __name__ == "__main__":
-    mcp.run(transport= "http", host = "0.0.0.0", port = 8000)   
-    # mcp.run() # for the local stdio 
+    mcp.run(transport="http", host="0.0.0.0", port=8000)
+    # mcp.run()
