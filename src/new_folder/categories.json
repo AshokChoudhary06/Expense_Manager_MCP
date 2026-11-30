@@ -1,0 +1,12 @@
+{
+  "Food": ["Restaurant", "Cafe", "Street Food", "Food Delivery", "Snacks","Other"],
+  "Groceries": ["Grocery", "Vegetables", "Fruits", "Dairy", "Household Supplies","Other"],
+  "Transportation": ["Cab", "Public Transport", "Auto Rickshaw", "Fuel", "Parking", "Vehicle Maintenance","Other"],
+  "Bills": ["Electricity", "Water", "Mobile", "Internet", "Gas", "Rent", "Other"],
+  "Shopping": ["Clothing", "Footwear", "Electronics", "Accessories", "Home Decor", "Other"],
+  "Entertainment": ["Movies", "Subscription", "Games", "Events", "Outings","Other"],
+  "Health": ["Medicine", "Doctor Visit", "Lab Tests", "Gym", "Insurance","Other"],
+  "Education": ["Course", "Books", "Certification", "Workshop", "Software Tools","Other"],
+  "Travel": ["Flights", "Train", "Hotel", "Sightseeing", "Travel Food","Other"],
+  "Personal Care": ["Salon", "Skincare", "Grooming", "Spa", "Hygiene Products","Other"]
+}
